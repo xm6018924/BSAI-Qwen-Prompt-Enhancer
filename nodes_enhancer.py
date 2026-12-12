@@ -85,6 +85,11 @@ except Exception:
     Qwen35ChatHandler = None
 
 try:
+    from llama_cpp.llama_chat_format import Qwen4ChatHandler
+except Exception:
+    Qwen4ChatHandler = None
+
+try:
     from llama_cpp.llama_chat_format import Gemma4ChatHandler
 except Exception:
     Gemma4ChatHandler = None
@@ -196,7 +201,10 @@ def _pick_chat_handler(model_name):
     # 这些 handler 在新版 llama-cpp-python（≥0.3.36/nightly）才存在；
     # 0.3.35（PyPI 当前最新）里没有，所以下面用 _resolve_handler_cls() 自动降级
     preferred = ""
-    if "qwen38" in n or "qwen36" in n or "qwen35" in n:
+    if "qwen4" in n:
+        # Qwen4（qwen4exp）：新版若有 Qwen4ChatHandler 用专用，否则 _resolve_handler_cls 自动降级 MTMD
+        preferred = "Qwen4ChatHandler"
+    elif "qwen38" in n or "qwen36" in n or "qwen35" in n:
         preferred = "Qwen35ChatHandler"
     elif "qwen3vl" in n or "qwen3" in n:
         preferred = "Qwen3VLChatHandler"
@@ -311,6 +319,38 @@ def _get_handler_cls(handler_name):
         print(f"[BSAI_Qwen_Prompt_Enhancer] 加载 chat handler {handler_name} 失败: {e}")
         _CHAT_HANDLER_CACHE[handler_name] = None
         return None
+
+
+_QWEN4_MTMD_CLS = None
+
+
+def _get_qwen4_mtmd_cls():
+    """Qwen4（qwen4exp）用的 MTMD 子类：在模板最前面显式 set enable_thinking。
+
+    Qwen4 模板在 enable_thinking 未定义时默认 reasoning_effort='high'，
+    通用 MTMDChatHandler 不会往模板里传该变量，关掉 thinking 也会先生成思考。
+    只对 Qwen4 模板生效，其它模型原样透传。"""
+    global _QWEN4_MTMD_CLS
+    if _QWEN4_MTMD_CLS is not None:
+        return _QWEN4_MTMD_CLS
+    base = _get_handler_cls("MTMDChatHandler")
+    if base is None:
+        return None
+
+    class _BSAIQwen4MTMD(base):
+        def __init__(self, clip_model_path, verbose=False, use_gpu=False, enable_thinking=False):
+            super().__init__(clip_model_path=clip_model_path, verbose=verbose, use_gpu=use_gpu)
+            self._bsai_enable_thinking = bool(enable_thinking)
+
+        def _get_chat_template(self, llama_model):
+            tpl = super()._get_chat_template(llama_model)
+            if "Qwen4 Jinja chat template" in tpl[:600] and "enable_thinking" in tpl:
+                flag = "true" if self._bsai_enable_thinking else "false"
+                return "{%% set enable_thinking = %s %%}" % flag + tpl
+            return tpl
+
+    _QWEN4_MTMD_CLS = _BSAIQwen4MTMD
+    return _QWEN4_MTMD_CLS
 
 
 # ============================================================
@@ -804,6 +844,8 @@ _LLM_CACHE = {}
 def _detect_family_from_name(model_name):
     """从模型名推断模型系列（与 BSAI_ComfyUI_Nodes 的 family 下拉对应）。"""
     n = model_name.lower()
+    if "qwen4" in n:
+        return "Qwen4-VL"
     if "qwen3.8" in n or "qwen3-8" in n:
         return "Qwen3.8-VL"
     if "qwen3.6" in n or "qwen3-6" in n:
@@ -914,6 +956,9 @@ def _load_llm(model_name, mmproj_name, chat_handler_name, n_ctx, n_gpu_layers, l
         if resolved and resolved != "__auto__":
             # 用户明确指定了 handler 类名，直接用
             handler_cls = _resolve_handler_cls(resolved)
+            if resolved == "MTMDChatHandler" and family == "Qwen4-VL":
+                # 通用 MTMD 选在 Qwen4 上时换成模板适配子类，避免 thinking 默认 high
+                handler_cls = _get_qwen4_mtmd_cls() or handler_cls
             if handler_cls is not None:
                 # 专用 handler：按 BSAI_QwenNodes 的参数组合构造
                 try:
@@ -939,6 +984,22 @@ def _load_llm(model_name, mmproj_name, chat_handler_name, n_ctx, n_gpu_layers, l
                     chat_handler = None
 
         # 3) 自动模式 / 指定 handler 失败 → 按家族用专用 handler（BSAI_QwenNodes 同款）
+        if chat_handler is None and family == "Qwen4-VL":
+            if Qwen4ChatHandler is not None:
+                try:
+                    chat_handler = Qwen4ChatHandler(clip_model_path=mmproj_path, enable_thinking=False,
+                                                    verbose=False, use_gpu=False)
+                except Exception:
+                    chat_handler = None
+            if chat_handler is None:
+                q4_cls = _get_qwen4_mtmd_cls()
+                if q4_cls is not None:
+                    try:
+                        chat_handler = q4_cls(clip_model_path=mmproj_path, verbose=False,
+                                              use_gpu=False, enable_thinking=False)
+                    except Exception:
+                        chat_handler = None
+
         if chat_handler is None and family in ("Qwen3.5-VL", "Qwen3.6-VL", "Qwen3.8-VL"):
             if Qwen35ChatHandler is not None:
                 try:
@@ -1114,6 +1175,28 @@ def _clear_cache():
     gc.collect()
     if mm is not None:
         mm.soft_empty_cache()
+
+
+def _release_http_engines():
+    """推理结束后停掉所有本地 HTTP LLM 引擎（Strata/Nemotron/NInfer 等）。
+
+    独立引擎进程常驻会占显存/内存，拖垮后续视频渲染。委托
+    strata_manager.stop_all_running_engines 停进程树 + 端口孤儿兜底 +
+    gc / CUDA 缓存回收；异常不抛，避免影响节点返回。
+    """
+    try:
+        import importlib.util as _ilu
+        _p = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "..", "BSAI-LLM-Strata", "strata_manager.py")
+        if not os.path.exists(_p):
+            return
+        _spec = _ilu.spec_from_file_location("bsai_strata_manager", _p)
+        _m = _ilu.module_from_spec(_spec)
+        _spec.loader.exec_module(_m)
+        if hasattr(_m, "stop_all_running_engines"):
+            _m.stop_all_running_engines(release_cache=True)
+    except Exception as e:
+        print(f"[BSAI_Qwen_Prompt_Enhancer] release_http_engines failed: {type(e).__name__}: {e}")
 
 
 # ============================================================
@@ -2063,6 +2146,8 @@ class BSAI_Qwen_Prompt_Enhancer:
         if not raw and msg.get("reasoning_content"):
             raw = msg["reasoning_content"]
 
+        # Strata 输出后卸载本地引擎，释放显存/内存再交给出图。
+        _release_http_engines()
         return self._finalize(raw, speed_preset, f"后端=BSAI Strata 模板={template_id}",
                               system_template=system_template,
                               custom_system_prompt=custom_system_prompt,
@@ -2160,6 +2245,8 @@ class BSAI_Qwen_Prompt_Enhancer:
         if not raw and msg.get("reasoning_content"):
             raw = msg["reasoning_content"]
 
+        # Nemotron 输出后卸载本地引擎，释放显存/内存再交给出图。
+        _release_http_engines()
         return self._finalize(raw, speed_preset, f"后端=BSAI Nemotron 模板={template_id}",
                               system_template=system_template,
                               custom_system_prompt=custom_system_prompt,
@@ -2255,6 +2342,8 @@ class BSAI_Qwen_Prompt_Enhancer:
         if not raw and msg.get("reasoning_content"):
             raw = msg["reasoning_content"]
 
+        # NInfer 输出后卸载本地引擎，释放显存/内存再交给出图。
+        _release_http_engines()
         return self._finalize(raw, speed_preset, f"后端=BSAI NInfer 模板={template_id}",
                               system_template=system_template,
                               custom_system_prompt=custom_system_prompt,
