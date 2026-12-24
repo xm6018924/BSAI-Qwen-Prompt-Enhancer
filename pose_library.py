@@ -35,8 +35,7 @@ MANIFEST_PATH = os.path.join(WEB_DIR, "pose_manifest.json")
 SELECTION_PATH = os.path.join(PLUGIN_ROOT, "pose_selection.json")
 CONFIG_PATH = os.path.join(PLUGIN_ROOT, "pose_library.json")
 
-# 素材库默认根目录（可在 pose_library.json / 环境变量 BSAI_POSE_LIBRARY 里覆盖）
-DEFAULT_LIBRARY_ROOT = r"C:\BSAI\AI资料\素材库离线版带网页预览\AI姿势"
+DEFAULT_LIBRARY_ROOT = ""  # 不内置本机素材库路径；由环境变量 BSAI_POSE_LIBRARY 或配置/节点提供
 
 THUMB_WIDTH = 300
 THUMB_HEIGHT = 400

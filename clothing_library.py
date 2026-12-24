@@ -35,7 +35,7 @@ MANIFEST_PATH = os.path.join(WEB_DIR, "clothing_manifest.json")
 SELECTION_PATH = os.path.join(PLUGIN_ROOT, "clothing_selection.json")
 CONFIG_PATH = os.path.join(PLUGIN_ROOT, "clothing_library.json")
 
-DEFAULT_LIBRARY_ROOT = r"C:\BSAI\AI资料\素材库离线版带网页预览\AI服装"
+DEFAULT_LIBRARY_ROOT = ""  # 不内置本机素材库路径；由环境变量 BSAI_CLOTHING_LIBRARY 或配置/节点提供
 
 THUMB_WIDTH = 300
 THUMB_HEIGHT = 400

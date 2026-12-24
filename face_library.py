@@ -37,8 +37,8 @@ META_PATH = os.path.join(WEB_DIR, "face_meta.json")   # PoseAtlas faces.json 精
 SELECTION_PATH = os.path.join(PLUGIN_ROOT, "face_selection.json")
 CONFIG_PATH = os.path.join(PLUGIN_ROOT, "face_library.json")
 
-# 素材库默认根目录（可在 face_library.json / 环境变量 BSAI_FACE_LIBRARY 里覆盖）
-DEFAULT_LIBRARY_ROOT = r"C:\BSAI\AI资料\素材库离线版带网页预览\AI肖像"
+# 素材库默认根目录：不内置本机路径；由环境变量 BSAI_FACE_LIBRARY 或配置/节点选择提供。
+DEFAULT_LIBRARY_ROOT = ""
 
 THUMB_WIDTH = 300
 THUMB_HEIGHT = 400
@@ -84,7 +84,6 @@ def get_library_root():
     except Exception:
         pass
     return DEFAULT_LIBRARY_ROOT
-
 
 def set_library_root(root):
     """把素材库根目录写进 face_library.json（供节点/用户持久化）。"""

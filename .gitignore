@@ -6,3 +6,14 @@
 *.log
 .DS_Store
 Thumbs.db
+
+# 一次性素材 / 文档生成脚本（本地保留，不入库）
+_add_*_0923.py
+_add_*_0924.py
+_top_*_0924.py
+_trouble_*_0924.py
+_sync_wall_0924.py
+_fix_en_top.py
+_gen_thumbs_0923.py
+e2e_test_relative.py
+verify_import.py
